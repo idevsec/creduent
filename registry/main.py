@@ -91,13 +91,13 @@ def _validate_https_url(raw_url: str) -> str:
     if parsed.username or parsed.password:
         raise HTTPException(status_code=400, detail="URL userinfo is not allowed.")
     host = parsed.hostname.lower()
-    if host in {"localhost", "127.0.0.1", "::1", "0.0.0.0", "169.254.169.254"} or host.endswith(
+    if host in {"localhost", "127.0.0.1", "::1", "0.0.0.0", "169.254.169.254"} or host.endswith(  # nosec B104 - SSRF blocklist, not a socket bind
         (".local", ".internal")
     ):
         raise HTTPException(status_code=400, detail="SSRF blocked: private/local host.")
     try:
         ip = ipaddress.ip_address(host)
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_unspecified:
             raise HTTPException(
                 status_code=400, detail="SSRF blocked: non-public IP address."
             )
