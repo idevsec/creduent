@@ -3,7 +3,7 @@ uvicorn[standard]>=0.30.0
 creduent>=2.6.0
 dnspython>=2.6.0
 upstash-redis>=1.1.0
-cryptography>=42.0.0
+cryptography>=51.0.1
 pydantic>=2.7.0
 python-multipart>=0.0.9
 
