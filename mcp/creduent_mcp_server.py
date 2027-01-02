@@ -1,10 +1,12 @@
 import os
+import re
 import sys
 import json
 import base64
 import requests
 from mcp.server.fastmcp import FastMCP
 from datetime import datetime, timezone
+from urllib.parse import quote
 from creduent.verify import verify
 from creduent.utils import safe_requests_get, load_dotenv
 
@@ -58,6 +60,17 @@ def verify_registry_signature(attestation_obj: dict) -> bool:
         return False
 
 
+_SAFE_AGENT_ID_RE = re.compile(r"^(?:creduent|agent)://[A-Za-z0-9._-]+/[A-Za-z0-9._/-]+$")
+
+
+def _build_registry_attest_url(registry_base: str, agent_id: str) -> str:
+    if not isinstance(agent_id, str) or not _SAFE_AGENT_ID_RE.match(agent_id):
+        raise ValueError(f"Invalid agent_id format for registry lookup: {agent_id!r}")
+    if ".." in agent_id.split("/"):
+        raise ValueError(f"Path traversal segment not allowed in agent_id: {agent_id!r}")
+    return f"{registry_base}/attest/{quote(agent_id, safe=':/')}"
+
+
 @mcp.tool()
 def verify_agent(target: str) -> dict:
     """
@@ -106,9 +119,9 @@ def verify_agent(target: str) -> dict:
         registry_base = os.environ.get(
             "CREDUENT_REGISTRY_URL", "http://localhost:8001"
         ).rstrip("/")
-        query_url = f"{registry_base}/attest/{agent_id}"
 
         try:
+            query_url = _build_registry_attest_url(registry_base, agent_id)
             r = safe_requests_get(query_url, timeout=5, allow_private=True)
             if r.status_code == 200:
                 attestation_obj = r.json()

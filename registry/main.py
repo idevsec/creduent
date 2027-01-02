@@ -120,7 +120,25 @@ def check_rate_limit(request: Request, agent_id: str | None = None):
     _RATE_BUCKETS[key] = window
 
 
-def verify_admin_authorization(request: Request, payload_for_sig: str = ""):
+_ADMIN_MULTISIG_MAX_SKEW_SECONDS = 60
+_MULTISIG_REPLAY_CACHE: dict[str, int] = {}
+
+
+def _prune_and_record_multisig_replay(msg: bytes, ts_int: int, now: int) -> None:
+    expired = [k for k, exp_ts in _MULTISIG_REPLAY_CACHE.items() if exp_ts < now]
+    for k in expired:
+        _MULTISIG_REPLAY_CACHE.pop(k, None)
+    digest = hashlib.sha256(msg).hexdigest()
+    if digest in _MULTISIG_REPLAY_CACHE:
+        raise HTTPException(status_code=403, detail="Replayed multisig authorization.")
+    _MULTISIG_REPLAY_CACHE[digest] = ts_int + _ADMIN_MULTISIG_MAX_SKEW_SECONDS
+
+
+def verify_admin_authorization(
+    request: Request,
+    payload_for_sig: str = "",
+    body_bytes: bytes = b"",
+):
     """Enforces OIDC EdDSA Bearer JWT, legacy CREDUENT-ADMIN-KEY, or Ed25519 multisig quorum authorization."""
     auth_header = request.headers.get("Authorization") or ""
     oidc_pub_env = os.environ.get("CREDUENT_OIDC_ADMIN_PUBKEY", "").strip()
@@ -164,13 +182,25 @@ def verify_admin_authorization(request: Request, payload_for_sig: str = ""):
     ts_hdr = request.headers.get("CREDUENT-ADMIN-TIMESTAMP", "").strip()
 
     if multisig_raw and keys_hdr and sigs_hdr:
+        if not ts_hdr:
+            raise HTTPException(status_code=403, detail="Missing CREDUENT-ADMIN-TIMESTAMP header.")
+        try:
+            ts_int = int(ts_hdr)
+        except ValueError:
+            raise HTTPException(status_code=403, detail="Invalid CREDUENT-ADMIN-TIMESTAMP header.")
+        now = int(time.time())
+        if abs(now - ts_int) > _ADMIN_MULTISIG_MAX_SKEW_SECONDS:
+            raise HTTPException(status_code=403, detail="Expired or future CREDUENT-ADMIN-TIMESTAMP.")
+
         allowed_keys = {k.strip() for k in multisig_raw.split(",") if k.strip()}
         req_keys = [k.strip() for k in keys_hdr.split(",") if k.strip()]
         req_sigs = [s.strip() for s in sigs_hdr.split(",") if s.strip()]
         if len(req_keys) != len(req_sigs):
             raise HTTPException(status_code=403, detail="Multisig keys/signatures count mismatch.")
 
-        msg = (payload_for_sig or f"{request.method}:{request.url.path}:{ts_hdr}").encode("utf-8")
+        base_target = payload_for_sig or f"{request.method}:{request.url.path}"
+        body_digest = hashlib.sha256(body_bytes).hexdigest()
+        msg = f"{base_target}:{ts_int}:{body_digest}".encode("utf-8")
         verified = set()
         for pub_str, sig_b64 in zip(req_keys, req_sigs):
             if pub_str not in allowed_keys or not pub_str.startswith("ed25519:"):
@@ -183,6 +213,7 @@ def verify_admin_authorization(request: Request, payload_for_sig: str = ""):
             except Exception:
                 continue
         if len(verified) >= quorum:
+            _prune_and_record_multisig_replay(msg, ts_int, now)
             return
         raise HTTPException(
             status_code=403,
@@ -368,7 +399,10 @@ def register(req: RegisterRequest, request: Request):
 
 @router.post("/attest")
 def direct_attest(req: DirectAttestRequest, request: Request):
-    verify_admin_authorization(request)
+    canonical_body = json.dumps(
+        req.model_dump(), sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+    verify_admin_authorization(request, body_bytes=canonical_body)
     agent_id = normalize_agent_uri(req.agent_id)
     if not req.public_key.startswith("ed25519:"):
         raise HTTPException(status_code=400, detail="public_key must start with ed25519:")

@@ -1,5 +1,6 @@
 import os
 import sys
+import hmac
 import json
 import base64
 import socket
@@ -7,7 +8,7 @@ import ssl
 import urllib3
 import requests
 from datetime import datetime, timezone
-from fastapi import FastAPI, Query, HTTPException
+from fastapi import FastAPI, Query, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from cryptography.hazmat.primitives.asymmetric import ed25519
@@ -125,10 +126,22 @@ def serve_agent_json():
 
 
 @app.get("/api/cron/renew")
-def run_cron_renewal():
+def run_cron_renewal(request: Request):
     """
     Trigger the background renewal daemon from the daily Vercel cron job.
     """
+    expected_secret = os.environ.get("CRON_SECRET", "").strip()
+    if not expected_secret:
+        raise HTTPException(status_code=503, detail="Cron endpoint is not configured.")
+
+    auth_header = (request.headers.get("Authorization") or "").strip()
+    if not auth_header.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Unauthorized cron request.")
+
+    provided_secret = auth_header[7:].strip()
+    if not provided_secret or not hmac.compare_digest(expected_secret, provided_secret):
+        raise HTTPException(status_code=403, detail="Invalid cron secret.")
+
     from registry.daemon import main as run_daemon
     try:
         run_daemon()
